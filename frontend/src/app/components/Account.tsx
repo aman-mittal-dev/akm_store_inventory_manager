@@ -157,18 +157,23 @@ export function Account() {
         return 'Monthly Plan';
       case 'quarterly':
         return 'Quarterly Plan';
+      case 'six_month':
+        return '6-Month Plan';
       case 'annual':
         return 'Annual Plan';
-      case 'custom':
-        return `Custom ${subscription.customDuration}-Month Plan`;
       default:
         return 'Unknown Plan';
     }
   };
 
-  const daysRemaining = subscription
-    ? Math.ceil((new Date(subscription.endDate).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24))
-    : 0;
+  const daysRemaining = subscription?.endDate
+    ? Math.max(
+        0,
+        Math.ceil(
+          (new Date(subscription.endDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24)
+        )
+      )
+    : null;
 
   const subscriptions = billingHistory?.subscriptions ?? [];
   const invoices = billingHistory?.invoices ?? [];
@@ -315,20 +320,47 @@ export function Account() {
                     <div className="flex items-center justify-between">
                       <span className="text-sm text-gray-700">Days Remaining</span>
                       <span className="text-lg font-bold text-blue-600">
-                        {daysRemaining} {daysRemaining === 1 ? 'day' : 'days'}
+                        {daysRemaining === null
+                          ? '—'
+                          : `${daysRemaining} ${daysRemaining === 1 ? 'day' : 'days'}`}
                       </span>
                     </div>
-                    <div className="mt-2 h-2 bg-blue-200 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-blue-600 rounded-full transition-all"
-                        style={{
-                          width: `${Math.max(0, Math.min(100, (daysRemaining / 365) * 100))}%`,
-                        }}
-                      />
-                    </div>
+                    {daysRemaining !== null && (
+                      <div className="mt-2 h-2 bg-blue-200 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-blue-600 rounded-full transition-all"
+                          style={{
+                            width: `${Math.max(0, Math.min(100, (daysRemaining / 365) * 100))}%`,
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
+
+              {/* Cancel scheduled for period end */}
+              {subscription.cancelAtPeriodEnd && hasActiveSubscription && (
+                <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
+                  <div className="flex gap-3">
+                    <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-medium text-amber-900 mb-1">Cancellation scheduled</p>
+                      <p className="text-sm text-amber-800">
+                        Your subscription will not renew. You keep full access until{' '}
+                        {subscription.endDate
+                          ? new Date(subscription.endDate).toLocaleDateString('en-IN', {
+                              year: 'numeric',
+                              month: 'long',
+                              day: 'numeric',
+                            })
+                          : 'the end of the current billing period'}
+                        .
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Actions */}
               <div className="flex flex-col sm:flex-row gap-3">
@@ -342,7 +374,7 @@ export function Account() {
                       <RefreshCw className="w-4 h-4 mr-2" />
                       Upgrade Plan
                     </Button>
-                    {subscription.status !== 'cancelled' && (
+                    {subscription.status !== 'cancelled' && !subscription.cancelAtPeriodEnd && (
                       <Button
                         onClick={handleCancelSubscription}
                         variant="outline"

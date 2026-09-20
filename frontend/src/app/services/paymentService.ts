@@ -35,10 +35,7 @@ export interface BillingHistory {
   invoices: BillingInvoiceHistoryItem[];
 }
 
-export async function createStripeCheckoutSession(body: {
-  plan: string;
-  custom_months?: number;
-}) {
+export async function createStripeCheckoutSession(body: { plan: string }) {
   return apiFetch<{ checkout_url: string }>("/payments/stripe/create-checkout-session", {
     method: "POST",
     body: JSON.stringify(body),

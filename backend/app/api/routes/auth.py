@@ -226,8 +226,18 @@ def logout(res: Response, payload: LogoutRequest, db: Session = Depends(get_db))
 
 
 @router.get("/me", response_model=ApiResponse)
-def me(res: Response, current_user: User = Depends(get_current_user)):
+def me(
+    res: Response,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     try:
+        # Keep period end / cancel flags accurate (Stripe moved period fields to items)
+        if current_user.stripe_subscription_id:
+            from app.services.stripe_billing import refresh_user_subscription_from_stripe
+
+            current_user = refresh_user_subscription_from_stripe(db, current_user)
+
         res.status_code = status.HTTP_200_OK
         return {
             "data": {"user": serialize_user(current_user)},

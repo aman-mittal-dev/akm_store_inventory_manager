@@ -44,7 +44,7 @@ interface AuthContextType {
   loginWithGoogle: (idToken: string) => Promise<AuthActionResult>;
   signup: (email: string, password: string, name: string) => Promise<AuthActionResult>;
   logout: () => void;
-  createSubscription: (plan: SubscriptionPlan, customDuration?: number) => Promise<{ success: boolean; subscription?: Subscription }>;
+  createSubscription: (plan: SubscriptionPlan) => Promise<{ success: boolean; subscription?: Subscription }>;
   cancelSubscription: () => Promise<void>;
   checkSubscriptionStatus: () => boolean;
   /** Reloads /auth/me and updates subscription. Returns true on success. */
@@ -80,7 +80,7 @@ function hasTemporaryDashboardAccess(): boolean {
 function isSubscriptionRecordActive(sub: Subscription | null | undefined): boolean {
   if (!sub) return false;
   if (sub.status !== 'active' && sub.status !== 'trial') return false;
-  // Active Stripe rows sometimes omit period end briefly after checkout
+  // Without a known period end, trust Stripe status only briefly (do not invent +30 days)
   if (!sub.endDate) return true;
   const end = new Date(sub.endDate).getTime();
   if (Number.isNaN(end)) return true;
@@ -96,22 +96,29 @@ function hasStripeSubscription(apiUser: { subscription?: ApiSubscription | null 
 }
 
 function mapApiSubscriptionToLocal(sub: ApiSubscription, userId: string): Subscription {
-  const isLive = sub.status === 'active' || sub.status === 'trial';
-  // Avoid treating "now" as expiry when Stripe has not yet sent period end
-  const fallbackEnd = isLive
-    ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
-    : new Date(0).toISOString();
+  const endDate = sub.end_date || '';
+  const startDate = sub.start_date || new Date().toISOString();
+  let status = sub.status as Subscription['status'];
+
+  // Period end is authoritative for access; do not invent a fake +30-day end date
+  if ((status === 'active' || status === 'trial') && endDate) {
+    const endMs = new Date(endDate).getTime();
+    if (!Number.isNaN(endMs) && Date.now() > endMs) {
+      status = 'expired';
+    }
+  }
 
   return {
     id: sub.stripe_subscription_id,
     userId,
     plan: sub.plan as SubscriptionPlan,
-    status: sub.status as Subscription['status'],
-    startDate: sub.start_date || new Date().toISOString(),
-    endDate: sub.end_date || fallbackEnd,
+    status,
+    startDate,
+    endDate,
     amount: sub.amount_inr ?? 0,
     customDuration: sub.custom_duration_months ?? undefined,
     autoRenew: sub.status === 'active' && !sub.cancel_at_period_end,
+    cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
     stripeBacked: true,
   };
 }
@@ -374,8 +381,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const createSubscription = async (
-    plan: SubscriptionPlan,
-    customDuration?: number
+    plan: SubscriptionPlan
   ): Promise<{ success: boolean; subscription?: Subscription }> => {
     if (!user) {
       toast.error('Please sign in to choose a plan.');
@@ -383,11 +389,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     try {
-      const body: { plan: string; custom_months?: number } = { plan };
-      if (plan === 'custom') {
-        body.custom_months = customDuration && customDuration > 0 ? customDuration : 6;
-      }
-      const { checkout_url } = await createStripeCheckoutSession(body);
+      const { checkout_url } = await createStripeCheckoutSession({ plan });
       window.location.assign(checkout_url);
       return { success: true };
     } catch (error) {

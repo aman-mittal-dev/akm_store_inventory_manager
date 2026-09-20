@@ -82,12 +82,15 @@ Refresh tokens are **opaque**, stored as **SHA-256 hashes** in `refresh_tokens`,
 
 | Method | Path | Notes |
 |--------|------|--------|
+| `POST` | `/api/v1/payments/stripe/create-checkout-session` | Body `{ plan }` — `monthly` \| `quarterly` \| `six_month` \| `annual` |
 | `GET` | `/api/v1/payments/stripe/public-config` | Publishable key |
-| `POST` | `/api/v1/payments/stripe/create-checkout-session` | Start Checkout |
 | `POST` | `/api/v1/payments/stripe/verify-checkout-session` | Syncs Stripe → user; returns `{ ok, user }` |
 | `POST` | `/api/v1/payments/stripe/billing-portal` | Customer portal URL |
 | `GET` | `/api/v1/payments/stripe/billing-history` | Past subscriptions + invoices for current user |
 | `POST` | `/api/v1/payments/stripe/webhook` | Stripe webhooks |
+
+Catalog (base INR, +18% GST charged): monthly ₹999 · quarterly ₹2699 · six_month ₹5199 · annual ₹9999.  
+Optional env Price IDs: `STRIPE_PRICE_MONTHLY`, `STRIPE_PRICE_QUARTERLY`, `STRIPE_PRICE_SIX_MONTH`, `STRIPE_PRICE_ANNUAL` (recreate in Stripe when amounts change).
 
 ## 6) Inventory, transactions, store
 

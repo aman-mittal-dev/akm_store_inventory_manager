@@ -19,12 +19,11 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
 
-_VALID_PLANS = frozenset({"monthly", "quarterly", "annual", "custom"})
+_VALID_PLANS = frozenset({"monthly", "quarterly", "six_month", "annual"})
 
 
 class StripeCheckoutCreate(BaseModel):
     plan: str
-    custom_months: int | None = Field(None, ge=1, le=60)
 
 
 class VerifySessionBody(BaseModel):
@@ -56,15 +55,8 @@ def stripe_create_checkout(
             "message": "Invalid plan",
             "status": status.HTTP_400_BAD_REQUEST,
         }
-    if body.plan == "custom" and body.custom_months is None:
-        res.status_code = status.HTTP_400_BAD_REQUEST
-        return {
-            "data": None,
-            "message": "custom_months is required for the custom plan",
-            "status": status.HTTP_400_BAD_REQUEST,
-        }
     try:
-        url = stripe_billing.create_checkout_session_url(db, user, body.plan, body.custom_months)
+        url = stripe_billing.create_checkout_session_url(db, user, body.plan)
     except RuntimeError as exc:
         res.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return {"data": None, "message": str(exc), "status": status.HTTP_503_SERVICE_UNAVAILABLE}

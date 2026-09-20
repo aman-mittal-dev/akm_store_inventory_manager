@@ -118,8 +118,11 @@ export interface Subscription {
   startDate: string;
   endDate: string;
   amount: number;
-  customDuration?: number; // in months for custom plans
+  /** Present only for legacy custom subscriptions loaded from the API. */
+  customDuration?: number;
   autoRenew: boolean;
+  /** Stripe: cancel at end of current period (access continues until endDate). */
+  cancelAtPeriodEnd?: boolean;
   paymentMethod?: string;
   transactionId?: string;
   /** True when this row was loaded from Stripe via the API (not the legacy localStorage demo). */
@@ -133,5 +136,4 @@ export interface PricingPlan {
   price: number;
   features: string[];
   popular?: boolean;
-  customDuration?: boolean;
 }

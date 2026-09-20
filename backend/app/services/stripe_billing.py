@@ -10,7 +10,23 @@ from app.models.user import User
 
 logger = logging.getLogger(__name__)
 
-APP_PLANS = frozenset({"monthly", "quarterly", "annual", "custom"})
+APP_PLANS = frozenset({"monthly", "quarterly", "six_month", "annual"})
+
+# Catalog prices in INR (ex-GST). Checkout charges these + 18% GST via Stripe.
+PLAN_PRICES_INR: dict[str, int] = {
+    "monthly": 999,       # 1 month
+    "quarterly": 2699,    # 3 months
+    "six_month": 5199,    # 6 months
+    "annual": 9999,       # 12 months
+}
+
+PLAN_INTERVAL_MONTHS: dict[str, int] = {
+    "monthly": 1,
+    "quarterly": 3,
+    "six_month": 6,
+    "annual": 12,
+}
+
 
 def ensure_stripe_configured() -> None:
     if not settings.STRIPE_SECRET_KEY:
@@ -22,51 +38,19 @@ def configure_stripe() -> None:
 
 
 def catalog_base_amount_inr(plan: str, custom_months: int | None = None) -> int:
-    MONTHLY_PRICE = 199
+    """Return catalog base INR for a plan.
 
-    if plan == "monthly":
-        return MONTHLY_PRICE
+    ``custom_months`` is ignored for current fixed plans. It remains only so
+    legacy Stripe subscriptions with ``app_plan=custom`` can still resolve an
+    approximate amount from metadata when listing billing history.
+    """
+    if plan in PLAN_PRICES_INR:
+        return PLAN_PRICES_INR[plan]
 
-    if plan == "quarterly":
-        # 3 months with 5% discount
-        return round(MONTHLY_PRICE * 3 * 0.95)
-
-    if plan == "annual":
-        # 12 months with 15% discount
-        return round(MONTHLY_PRICE * 12 * 0.85)
-
+    # Legacy custom subscriptions (no longer sold)
     if plan == "custom":
-        n = custom_months or 1
-        n = max(1, min(n, 60))
-
-        # 1–2 months → 0%
-        if n <= 2:
-            discount = 0
-
-        # 3–5 months → 5%
-        elif 3 <= n <= 5:
-            discount = 5
-
-        # 6–11 months → 10%
-        elif 6 <= n <= 11:
-            discount = 10
-
-        # 12–17 months → 15%
-        elif 12 <= n <= 17:
-            discount = 15
-
-        # 18–23 months → 20%
-        elif 18 <= n <= 23:
-            discount = 20
-
-        # 24+ months → 25%
-        else:
-            discount = 25
-
-        total = MONTHLY_PRICE * n
-        final_price = total - (total * discount / 100)
-
-        return round(final_price)
+        n = max(1, min(int(custom_months or 1), 60))
+        return int(PLAN_PRICES_INR["monthly"] * n)
 
     raise ValueError(f"Unknown plan {plan!r}")
 
@@ -113,6 +97,56 @@ def _meta_dict(sub: Any) -> dict[str, Any]:
         return {}
 
 
+def _iter_subscription_items(sub: Any) -> list[Any]:
+    items = _get(sub, "items")
+    if items is None:
+        return []
+    data = _get(items, "data")
+    if data is None and isinstance(items, dict):
+        data = items.get("data")
+    if not data:
+        return []
+    try:
+        return list(data)
+    except TypeError:
+        return []
+
+
+def _stripe_subscription_period_bounds(sub: Any) -> tuple[int | None, int | None]:
+    """Return (period_start_ts, period_end_ts).
+
+    Newer Stripe API versions removed top-level ``current_period_*`` on
+    Subscription; those fields live on each SubscriptionItem instead.
+    """
+    start_ts = _get(sub, "current_period_start")
+    end_ts = _get(sub, "current_period_end")
+    if start_ts and end_ts:
+        return int(start_ts), int(end_ts)
+
+    item_starts: list[int] = []
+    item_ends: list[int] = []
+    for item in _iter_subscription_items(sub):
+        s = _get(item, "current_period_start")
+        e = _get(item, "current_period_end")
+        if s:
+            item_starts.append(int(s))
+        if e:
+            item_ends.append(int(e))
+
+    if item_starts and not start_ts:
+        start_ts = min(item_starts)
+    if item_ends and not end_ts:
+        # Earliest item end = when current access period finishes for single-item subs
+        end_ts = min(item_ends)
+
+    if not start_ts:
+        start_ts = _get(sub, "start_date") or _get(sub, "created")
+    if not end_ts:
+        end_ts = _get(sub, "cancel_at") or _get(sub, "ended_at") or _get(sub, "canceled_at")
+
+    return (int(start_ts) if start_ts else None, int(end_ts) if end_ts else None)
+
+
 def _parse_custom_months(meta: dict[str, Any]) -> int | None:
     raw = meta.get("custom_months")
     if raw in (None, "", False):
@@ -126,12 +160,11 @@ def _parse_custom_months(meta: dict[str, Any]) -> int | None:
 def apply_stripe_subscription_to_user(user: User, sub: Any) -> None:
     meta = _meta_dict(sub)
     plan = str(meta.get("app_plan") or user.subscription_plan or "monthly")
-    if plan not in APP_PLANS:
+    # Keep legacy "custom" on the user record for history; map unknown → monthly
+    if plan not in APP_PLANS and plan != "custom":
         plan = "monthly"
 
-    custom_m = _parse_custom_months(meta)
-    if plan != "custom":
-        custom_m = None
+    custom_m = _parse_custom_months(meta) if plan == "custom" else None
 
     amt_raw = meta.get("amount_inr_base")
     if amt_raw not in (None, "", False):
@@ -155,8 +188,11 @@ def apply_stripe_subscription_to_user(user: User, sub: Any) -> None:
 
     user.subscription_status = status
     user.subscription_plan = plan
-    user.subscription_start_at = _stripe_ts_to_aware_utc(_get(sub, "start_date"))
-    user.subscription_current_period_end = _stripe_ts_to_aware_utc(_get(sub, "current_period_end"))
+    period_start_ts, period_end_ts = _stripe_subscription_period_bounds(sub)
+    # Keep original subscription start for display; period_end drives access expiry
+    start_ts = _get(sub, "start_date") or period_start_ts or _get(sub, "created")
+    user.subscription_start_at = _stripe_ts_to_aware_utc(start_ts)
+    user.subscription_current_period_end = _stripe_ts_to_aware_utc(period_end_ts)
     user.subscription_cancel_at_period_end = bool(_get(sub, "cancel_at_period_end") or False)
     user.subscription_amount_inr = amount_inr
     user.subscription_custom_months = custom_m
@@ -164,12 +200,32 @@ def apply_stripe_subscription_to_user(user: User, sub: Any) -> None:
 
 def sync_user_from_stripe_subscription_id(db: Session, user: User, subscription_id: str) -> None:
     configure_stripe()
-    sub = stripe.Subscription.retrieve(subscription_id)
+    # Expand items so period bounds are available on newer Stripe API versions
+    sub = stripe.Subscription.retrieve(subscription_id, expand=["items.data"])
     apply_stripe_subscription_to_user(user, sub)
     cid = _get(sub, "customer")
     if cid and not user.stripe_customer_id:
         user.stripe_customer_id = str(cid)
     db.add(user)
+
+
+def refresh_user_subscription_from_stripe(db: Session, user: User) -> User:
+    """Re-pull the current Stripe subscription onto the user row (no-op if none)."""
+    if not user.stripe_subscription_id:
+        return user
+    try:
+        ensure_stripe_configured()
+        sync_user_from_stripe_subscription_id(db, user, str(user.stripe_subscription_id))
+        db.commit()
+        db.refresh(user)
+    except Exception:
+        db.rollback()
+        logger.exception(
+            "Failed to refresh subscription %s for user %s",
+            user.stripe_subscription_id,
+            user.id,
+        )
+    return user
 
 
 def ensure_stripe_customer(db: Session, user: User) -> str:
@@ -193,57 +249,51 @@ def _env_price_id_for_plan(plan: str) -> str | None:
         return settings.STRIPE_PRICE_MONTHLY
     if plan == "quarterly" and settings.STRIPE_PRICE_QUARTERLY:
         return settings.STRIPE_PRICE_QUARTERLY
+    if plan == "six_month" and settings.STRIPE_PRICE_SIX_MONTH:
+        return settings.STRIPE_PRICE_SIX_MONTH
     if plan == "annual" and settings.STRIPE_PRICE_ANNUAL:
         return settings.STRIPE_PRICE_ANNUAL
     return None
 
 
-def _line_item_for_plan(plan: str, custom_months: int | None) -> dict[str, Any]:
+def _line_item_for_plan(plan: str) -> dict[str, Any]:
     env_price = _env_price_id_for_plan(plan)
     if env_price:
         return {"price": env_price, "quantity": 1}
 
-    base = catalog_base_amount_inr(plan, custom_months)
+    if plan not in PLAN_PRICES_INR:
+        raise ValueError(f"Unknown plan {plan!r}")
+
+    base = catalog_base_amount_inr(plan)
     inclusive = total_inr_with_gst(base)
     paise = rupees_to_paise_inr(inclusive)
-
-    if plan == "monthly":
-        interval, interval_count, name = "month", 1, "Monthly plan"
-    elif plan == "quarterly":
-        interval, interval_count, name = "month", 3, "Quarterly plan"
-    elif plan == "annual":
-        interval, interval_count, name = "month", 12, "Annual plan"
-    else:
-        n = custom_months or 6
-        n = max(1, min(n, 36))
-        interval, interval_count, name = "month", n, f"Custom {n}-month plan"
+    months = PLAN_INTERVAL_MONTHS[plan]
+    name = _plan_label(plan)
 
     return {
         "price_data": {
             "currency": "inr",
             "product_data": {"name": name},
             "unit_amount": paise,
-            "recurring": {"interval": interval, "interval_count": interval_count},
+            "recurring": {"interval": "month", "interval_count": months},
         },
         "quantity": 1,
     }
 
 
-def create_checkout_session_url(db: Session, user: User, plan: str, custom_months: int | None) -> str:
+def create_checkout_session_url(db: Session, user: User, plan: str) -> str:
     ensure_stripe_configured()
     configure_stripe()
 
-    if plan == "custom" and (custom_months is None or custom_months < 1):
-        raise ValueError("custom_months is required for the custom plan")
+    if plan not in APP_PLANS:
+        raise ValueError(f"Invalid plan {plan!r}")
 
-    base = catalog_base_amount_inr(plan, custom_months)
+    base = catalog_base_amount_inr(plan)
     cust_id = ensure_stripe_customer(db, user)
 
-    cm = str(custom_months) if plan == "custom" and custom_months else ""
     meta = {
         "user_id": str(user.id),
         "app_plan": plan,
-        "custom_months": cm,
         "amount_inr_base": str(base),
     }
 
@@ -255,7 +305,7 @@ def create_checkout_session_url(db: Session, user: User, plan: str, custom_month
         mode="subscription",
         customer=cust_id,
         client_reference_id=str(user.id),
-        line_items=[_line_item_for_plan(plan, custom_months)],
+        line_items=[_line_item_for_plan(plan)],
         success_url=success_url,
         cancel_url=cancel_url,
         subscription_data={"metadata": dict(meta)},
@@ -344,27 +394,27 @@ def _as_dict(obj: Any) -> dict[str, Any]:
         return {}
 
 
-def _plan_label(plan: str, custom_months: int | None) -> str:
+def _plan_label(plan: str, custom_months: int | None = None) -> str:
     if plan == "monthly":
         return "Monthly Plan"
     if plan == "quarterly":
         return "Quarterly Plan"
+    if plan == "six_month":
+        return "6-Month Plan"
     if plan == "annual":
         return "Annual Plan"
     if plan == "custom":
         n = custom_months or 1
-        return f"Custom {n}-Month Plan"
+        return f"Custom {n}-Month Plan (legacy)"
     return "Subscription"
 
 
 def _serialize_subscription_history_item(sub: Any) -> dict[str, Any]:
     meta = _meta_dict(sub)
     plan = str(meta.get("app_plan") or "monthly")
-    if plan not in APP_PLANS:
+    if plan not in APP_PLANS and plan != "custom":
         plan = "monthly"
-    custom_m = _parse_custom_months(meta)
-    if plan != "custom":
-        custom_m = None
+    custom_m = _parse_custom_months(meta) if plan == "custom" else None
 
     amt_raw = meta.get("amount_inr_base")
     if amt_raw not in (None, "", False):
@@ -379,8 +429,9 @@ def _serialize_subscription_history_item(sub: Any) -> dict[str, Any]:
     status = normalize_stripe_to_app_status(stripe_status)
 
     ended_ts = _get(sub, "ended_at") or _get(sub, "canceled_at")
-    period_end_ts = _get(sub, "current_period_end") or ended_ts
-    start_ts = _get(sub, "start_date") or _get(sub, "created")
+    period_start_ts, period_end_ts = _stripe_subscription_period_bounds(sub)
+    start_ts = period_start_ts or _get(sub, "start_date") or _get(sub, "created")
+    period_end_ts = period_end_ts or ended_ts
 
     start_at = _stripe_ts_to_aware_utc(start_ts)
     end_at = _stripe_ts_to_aware_utc(period_end_ts)
