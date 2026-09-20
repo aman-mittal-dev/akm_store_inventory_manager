@@ -344,6 +344,129 @@ def _as_dict(obj: Any) -> dict[str, Any]:
         return {}
 
 
+def _plan_label(plan: str, custom_months: int | None) -> str:
+    if plan == "monthly":
+        return "Monthly Plan"
+    if plan == "quarterly":
+        return "Quarterly Plan"
+    if plan == "annual":
+        return "Annual Plan"
+    if plan == "custom":
+        n = custom_months or 1
+        return f"Custom {n}-Month Plan"
+    return "Subscription"
+
+
+def _serialize_subscription_history_item(sub: Any) -> dict[str, Any]:
+    meta = _meta_dict(sub)
+    plan = str(meta.get("app_plan") or "monthly")
+    if plan not in APP_PLANS:
+        plan = "monthly"
+    custom_m = _parse_custom_months(meta)
+    if plan != "custom":
+        custom_m = None
+
+    amt_raw = meta.get("amount_inr_base")
+    if amt_raw not in (None, "", False):
+        try:
+            amount_inr = int(amt_raw)
+        except (TypeError, ValueError):
+            amount_inr = catalog_base_amount_inr(plan, custom_m)
+    else:
+        amount_inr = catalog_base_amount_inr(plan, custom_m)
+
+    stripe_status = str(_get(sub, "status") or "")
+    status = normalize_stripe_to_app_status(stripe_status)
+
+    ended_ts = _get(sub, "ended_at") or _get(sub, "canceled_at")
+    period_end_ts = _get(sub, "current_period_end") or ended_ts
+    start_ts = _get(sub, "start_date") or _get(sub, "created")
+
+    start_at = _stripe_ts_to_aware_utc(start_ts)
+    end_at = _stripe_ts_to_aware_utc(period_end_ts)
+    ended_at = _stripe_ts_to_aware_utc(ended_ts)
+
+    return {
+        "id": str(_get(sub, "id") or ""),
+        "status": status,
+        "stripe_status": stripe_status,
+        "plan": plan,
+        "plan_label": _plan_label(plan, custom_m),
+        "custom_months": custom_m,
+        "amount_inr": amount_inr,
+        "start_at": start_at.isoformat() if start_at else None,
+        "current_period_end": end_at.isoformat() if end_at else None,
+        "ended_at": ended_at.isoformat() if ended_at else None,
+        "cancel_at_period_end": bool(_get(sub, "cancel_at_period_end") or False),
+    }
+
+
+def _serialize_invoice_history_item(inv: Any) -> dict[str, Any]:
+    amount_paid_paise = int(_get(inv, "amount_paid") or 0)
+    amount_due_paise = int(_get(inv, "amount_due") or 0)
+    total_paise = int(_get(inv, "total") or amount_paid_paise or amount_due_paise)
+    currency = str(_get(inv, "currency") or "inr").upper()
+
+    created = _stripe_ts_to_aware_utc(_get(inv, "created"))
+    period_start = _stripe_ts_to_aware_utc(_get(inv, "period_start"))
+    period_end = _stripe_ts_to_aware_utc(_get(inv, "period_end"))
+
+    sub_ref = _get(inv, "subscription")
+    if isinstance(sub_ref, dict):
+        subscription_id = sub_ref.get("id")
+    else:
+        subscription_id = str(sub_ref) if sub_ref else None
+
+    status = str(_get(inv, "status") or "unknown")
+    number = _get(inv, "number")
+    description = _get(inv, "description") or _get(inv, "billing_reason") or "Subscription payment"
+
+    return {
+        "id": str(_get(inv, "id") or ""),
+        "number": str(number) if number else None,
+        "status": status,
+        "description": str(description),
+        "amount_inr": int(round(total_paise / 100)) if currency == "INR" else int(round(total_paise / 100)),
+        "currency": currency,
+        "created_at": created.isoformat() if created else None,
+        "period_start": period_start.isoformat() if period_start else None,
+        "period_end": period_end.isoformat() if period_end else None,
+        "hosted_invoice_url": _get(inv, "hosted_invoice_url") or None,
+        "invoice_pdf": _get(inv, "invoice_pdf") or None,
+        "subscription_id": subscription_id,
+    }
+
+
+def list_billing_history(user: User, *, limit: int = 50) -> dict[str, list[dict[str, Any]]]:
+    """Return past Stripe subscriptions and invoices for the user's customer.
+
+    Does not create a Stripe customer if one is missing — returns empty lists.
+    """
+    ensure_stripe_configured()
+    configure_stripe()
+
+    if not user.stripe_customer_id:
+        return {"subscriptions": [], "invoices": []}
+
+    lim = max(1, min(int(limit or 50), 100))
+    customer_id = str(user.stripe_customer_id)
+
+    subs_raw = stripe.Subscription.list(
+        customer=customer_id,
+        status="all",
+        limit=lim,
+    )
+    invoices_raw = stripe.Invoice.list(
+        customer=customer_id,
+        limit=lim,
+    )
+
+    subscriptions = [_serialize_subscription_history_item(s) for s in (subs_raw.data or [])]
+    invoices = [_serialize_invoice_history_item(i) for i in (invoices_raw.data or [])]
+
+    return {"subscriptions": subscriptions, "invoices": invoices}
+
+
 def handle_webhook_event(db: Session, event: Any) -> None:
     configure_stripe()
     if hasattr(event, "to_dict"):

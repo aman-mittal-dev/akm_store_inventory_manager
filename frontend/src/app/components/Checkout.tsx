@@ -285,7 +285,7 @@ export function Checkout() {
       case 'quarterly':
         return { name: 'Quarterly Plan', duration: '3 Months', price: 2699, months: 3, savings: 298 };
       case 'six_month':
-        return { name: '6-Month Plan', duration: '6 Months', price: 4999, months: 6, savings: 995 };
+        return { name: '6-Month Plan', duration: '6 Months', price: 5199, months: 6, savings: 795 };
       case 'annual':
         return { name: 'Annual Plan', duration: '12 Months', price: 9999, months: 12, savings: 1989 };
       default:

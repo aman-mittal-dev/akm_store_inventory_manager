@@ -108,7 +108,7 @@ export interface InventoryContextType {
   updateStoreSettings: (settings: Partial<StoreSettings>) => Promise<void>;
 }
 
-export type SubscriptionPlan = 'monthly' | 'quarterly' | 'annual' | 'custom';
+export type SubscriptionPlan = 'monthly' | 'quarterly' | 'six_month' | 'annual';
 
 export interface Subscription {
   id: string;

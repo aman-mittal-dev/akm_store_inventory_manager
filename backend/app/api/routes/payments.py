@@ -113,6 +113,34 @@ def stripe_billing_portal(
     return {"data": {"portal_url": url}, "message": "OK", "status": status.HTTP_200_OK}
 
 
+@router.get("/stripe/billing-history", response_model=ApiResponse)
+def stripe_billing_history(
+    res: Response,
+    user: User = Depends(get_current_user),
+):
+    """List past subscriptions and invoice transactions for the current user."""
+    try:
+        history = stripe_billing.list_billing_history(user)
+    except RuntimeError as exc:
+        res.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {"data": None, "message": str(exc), "status": status.HTTP_503_SERVICE_UNAVAILABLE}
+    except Exception:
+        logger.exception("Stripe billing history failed")
+        res.status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+        return {
+            "data": None,
+            "message": "Could not load billing history",
+            "status": status.HTTP_500_INTERNAL_SERVER_ERROR,
+        }
+
+    res.status_code = status.HTTP_200_OK
+    return {
+        "data": history,
+        "message": "OK",
+        "status": status.HTTP_200_OK,
+    }
+
+
 @router.post("/stripe/verify-checkout-session", response_model=ApiResponse)
 def stripe_verify_session(
     res: Response,

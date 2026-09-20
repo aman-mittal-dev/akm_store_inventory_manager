@@ -86,6 +86,7 @@ Refresh tokens are **opaque**, stored as **SHA-256 hashes** in `refresh_tokens`,
 | `POST` | `/api/v1/payments/stripe/create-checkout-session` | Start Checkout |
 | `POST` | `/api/v1/payments/stripe/verify-checkout-session` | Syncs Stripe → user; returns `{ ok, user }` |
 | `POST` | `/api/v1/payments/stripe/billing-portal` | Customer portal URL |
+| `GET` | `/api/v1/payments/stripe/billing-history` | Past subscriptions + invoices for current user |
 | `POST` | `/api/v1/payments/stripe/webhook` | Stripe webhooks |
 
 ## 6) Inventory, transactions, store

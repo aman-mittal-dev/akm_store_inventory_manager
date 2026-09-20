@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router';
 import { useAuth } from '../context/AuthContext';
 import { Card } from './ui/card';
@@ -13,10 +14,36 @@ import {
   AlertTriangle,
   CheckCircle,
   RefreshCw,
+  History,
+  ExternalLink,
+  FileText,
+  Receipt,
 } from 'lucide-react';
 import { formatINR } from '../utils/currency';
 import { toast } from 'sonner';
 import { AuthAppHeader } from './AuthAppHeader';
+import {
+  fetchStripeBillingHistory,
+  type BillingHistory,
+  type BillingInvoiceHistoryItem,
+  type BillingSubscriptionHistoryItem,
+} from '../services/paymentService';
+
+function formatDate(value: string | null | undefined): string {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-IN', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+function titleCase(value: string): string {
+  if (!value) return '';
+  return value.charAt(0).toUpperCase() + value.slice(1).replace(/_/g, ' ');
+}
 
 export function Account() {
   const navigate = useNavigate();
@@ -29,6 +56,31 @@ export function Account() {
     getDashboardPath,
     refreshUser,
   } = useAuth();
+
+  const [billingHistory, setBillingHistory] = useState<BillingHistory | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+
+  const loadBillingHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const data = await fetchStripeBillingHistory();
+      setBillingHistory(data);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Could not load billing history';
+      setHistoryError(message);
+      setBillingHistory(null);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    void loadBillingHistory();
+  }, [user, loadBillingHistory]);
 
   if (!user) {
     return <Navigate to="/login" replace />;
@@ -57,17 +109,24 @@ export function Account() {
     if (!subscription?.stripeBacked) {
       toast.success('Subscription cancelled successfully');
     }
+    void loadBillingHistory();
   };
 
   const getStatusColor = (status: string) => {
     switch (status) {
       case 'active':
+      case 'paid':
         return 'bg-green-100 text-green-800';
       case 'trial':
+      case 'open':
+      case 'draft':
         return 'bg-blue-100 text-blue-800';
       case 'expired':
+      case 'uncollectible':
+      case 'void':
         return 'bg-red-100 text-red-800';
       case 'cancelled':
+      case 'canceled':
         return 'bg-gray-100 text-gray-800';
       default:
         return 'bg-gray-100 text-gray-800';
@@ -77,11 +136,13 @@ export function Account() {
   const getStatusIcon = (status: string) => {
     switch (status) {
       case 'active':
+      case 'paid':
         return <CheckCircle className="w-5 h-5 text-green-600" />;
       case 'trial':
         return <Crown className="w-5 h-5 text-blue-600" />;
       case 'expired':
       case 'cancelled':
+      case 'canceled':
         return <AlertTriangle className="w-5 h-5 text-red-600" />;
       default:
         return null;
@@ -109,6 +170,10 @@ export function Account() {
     ? Math.ceil((new Date(subscription.endDate).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24))
     : 0;
 
+  const subscriptions = billingHistory?.subscriptions ?? [];
+  const invoices = billingHistory?.invoices ?? [];
+  const hasHistory = subscriptions.length > 0 || invoices.length > 0;
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50">
       <AuthAppHeader
@@ -131,6 +196,7 @@ export function Account() {
             size="sm"
             onClick={async () => {
               const ok = await refreshUser();
+              await loadBillingHistory();
               toast[ok ? 'success' : 'error'](
                 ok ? 'Account refreshed.' : 'Could not refresh account.'
               );
@@ -354,6 +420,139 @@ export function Account() {
               >
                 View Pricing Plans
               </Button>
+            </div>
+          )}
+        </Card>
+
+        {/* Billing / subscription transaction history */}
+        <Card className="p-6 mb-6">
+          <div className="flex items-center justify-between mb-6 gap-3 flex-wrap">
+            <div className="flex items-center gap-2">
+              <History className="w-5 h-5 text-blue-600" />
+              <h2 className="text-xl font-bold text-gray-900">Billing History</h2>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void loadBillingHistory()}
+              disabled={historyLoading}
+            >
+              <RefreshCw className={`w-4 h-4 mr-2 ${historyLoading ? 'animate-spin' : ''}`} />
+              {historyLoading ? 'Loading…' : 'Refresh history'}
+            </Button>
+          </div>
+
+          {historyLoading && !billingHistory ? (
+            <p className="text-sm text-gray-500 py-6 text-center">Loading billing history…</p>
+          ) : historyError ? (
+            <div className="bg-red-50 border border-red-200 rounded-lg p-4">
+              <p className="font-medium text-red-900 mb-1">Could not load history</p>
+              <p className="text-sm text-red-800 mb-3">{historyError}</p>
+              <Button variant="outline" size="sm" onClick={() => void loadBillingHistory()}>
+                Try again
+              </Button>
+            </div>
+          ) : !hasHistory ? (
+            <div className="text-center py-8">
+              <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4">
+                <Receipt className="w-8 h-8 text-gray-400" />
+              </div>
+              <h3 className="text-lg font-semibold text-gray-900 mb-2">No billing history yet</h3>
+              <p className="text-gray-600">
+                Past subscriptions and payments will appear here after you subscribe.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-8">
+              {subscriptions.length > 0 && (
+                <div>
+                  <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-3">
+                    Subscriptions
+                  </h3>
+                  <ul className="divide-y divide-gray-100 border border-gray-100 rounded-lg overflow-hidden">
+                    {subscriptions.map((item: BillingSubscriptionHistoryItem) => (
+                      <li
+                        key={item.id}
+                        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-4 bg-white"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap mb-1">
+                            <p className="font-medium text-gray-900">{item.plan_label}</p>
+                            <Badge className={getStatusColor(item.status)}>
+                              {titleCase(item.status)}
+                            </Badge>
+                            {item.cancel_at_period_end && item.status === 'active' && (
+                              <Badge className="bg-amber-100 text-amber-800">Ends at period end</Badge>
+                            )}
+                          </div>
+                          <p className="text-sm text-gray-600">
+                            {formatDate(item.start_at)}
+                            {' → '}
+                            {formatDate(item.ended_at || item.current_period_end)}
+                          </p>
+                        </div>
+                        <p className="font-semibold text-gray-900 sm:text-right shrink-0">
+                          {formatINR(item.amount_inr)}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {invoices.length > 0 && (
+                <div>
+                  <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-3">
+                    Payments & invoices
+                  </h3>
+                  <ul className="divide-y divide-gray-100 border border-gray-100 rounded-lg overflow-hidden">
+                    {invoices.map((inv: BillingInvoiceHistoryItem) => (
+                      <li
+                        key={inv.id}
+                        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-4 bg-white"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap mb-1">
+                            <p className="font-medium text-gray-900">
+                              {inv.number ? `Invoice ${inv.number}` : 'Invoice'}
+                            </p>
+                            <Badge className={getStatusColor(inv.status)}>
+                              {titleCase(inv.status)}
+                            </Badge>
+                          </div>
+                          <p className="text-sm text-gray-600">
+                            {formatDate(inv.created_at)}
+                            {inv.description ? ` · ${inv.description}` : ''}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-3 sm:justify-end shrink-0">
+                          <p className="font-semibold text-gray-900">{formatINR(inv.amount_inr)}</p>
+                          {(inv.hosted_invoice_url || inv.invoice_pdf) && (
+                            <a
+                              href={inv.hosted_invoice_url || inv.invoice_pdf || '#'}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center text-sm text-blue-600 hover:underline"
+                            >
+                              {inv.hosted_invoice_url ? (
+                                <>
+                                  <ExternalLink className="w-3.5 h-3.5 mr-1" />
+                                  View
+                                </>
+                              ) : (
+                                <>
+                                  <FileText className="w-3.5 h-3.5 mr-1" />
+                                  PDF
+                                </>
+                              )}
+                            </a>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
         </Card>

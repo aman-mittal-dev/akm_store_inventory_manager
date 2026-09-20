@@ -521,11 +521,11 @@ const pricingPlans: PricingPlan[] = [
     id: 'six_month',
     name: 'Half Yearly',
     duration: '6 Months',
-    price: 4999,
+    price: 5199,
     popular: true,
     features: [
       'All Monthly features',
-      'Save ₹995 vs monthly',
+      'Save ₹795 vs monthly',
       'Best mid-term value',
       'Bi-annual business review',
       'Priority feature requests',
@@ -616,7 +616,16 @@ export function Pricing() {
                   <span className="text-gray-600 ml-2">/ {plan.duration}</span>
                 </div>
                 <p className="text-sm text-gray-500">
-                  {plan.price > 999 && `${formatINR(Math.round(plan.price / (plan.id === 'quarterly' ? 3 : 12)))}/month`}
+                  {(() => {
+                    const months = {
+                      monthly: 1,
+                      quarterly: 3,
+                      six_month: 6,
+                      annual: 12,
+                    };
+
+                    return `${formatINR(Math.floor(plan.price / months[plan.id]))}/month`;
+                  })()}
                 </p>
               </div>
 

@@ -34,7 +34,7 @@ Inventory Management System/
 ## Features
 
 - **Auth**: email/password + Google; access JWT + rotated refresh tokens.
-- **Subscriptions**: 14-day trial, Stripe Checkout / portal / webhooks; gated app shell.
+- **Subscriptions**: 14-day trial, Stripe Checkout / portal / webhooks; gated app shell; Account Settings shows past subscription and invoice history.
 - **Inventory**: items CRUD, optional images (S3), low-stock awareness.
 - **Purchases & sales**: multi-line carts with **inline edit** (name, qty, price); **custom / ad-hoc lines** on sales (no stock deduction).
 - **Store settings**: persisted via `GET/PUT /api/v1/store` (invoices use saved store info).
