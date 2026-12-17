@@ -129,3 +129,6 @@ supabase/.branches/
 
 # Ignore Vite config if needed
 #vite.config.ts
+
+.wrangler/cache
+.wrangler

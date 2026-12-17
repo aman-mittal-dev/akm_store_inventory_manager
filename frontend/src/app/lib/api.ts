@@ -1,4 +1,4 @@
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/v1";
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/v1" || "https://ims.aman-mittal-backend.workers.dev/api/v1";
 
 export const AUTH_TOKEN_KEY = "inventory_access_token";
 export const REFRESH_TOKEN_KEY = "inventory_refresh_token";
