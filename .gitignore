@@ -132,3 +132,25 @@ supabase/.branches/
 
 .wrangler/cache
 .wrangler
+
+
+# Dependencies
+node_modules/
+
+# Vite cache
+.vite/
+
+# Build outputs
+dist/
+build/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Environment variables
+.env
+.env.*
+!.env.example
